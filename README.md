@@ -1,5 +1,5 @@
 ![Coverage](https://img.shields.io/badge/Coverage-98%25-brightgreen)
-![python](https://img.shields.io/badge/Python-v1.12.0-blue)
+![python](https://img.shields.io/badge/Python-v3.12.0-blue)
 
 ## Guide
 
@@ -52,12 +52,33 @@ uv run alembic check
 #### 4. RabbitMQ
 
 4.1 Access RabbitMQ Management UI:
-```
+
 http://localhost:15672/
-```
+
 > Note: Log in using the credentials configured in `.env`.
 
 4.2 Open the _**Queues and Streams**_ tab to inspect queues, messages, consumers and message processing status.
+
+4.3 Topology changes and `PRECONDITION_FAILED`
+
+The RabbitMQ topology is declared on startup by both `outbox-publisher` and `payment-worker` (`src/rabbitmq/topology.py`). RabbitMQ does not allow changing the arguments of an existing queue. If a queue already exists with different arguments, the declaration fails and the service keeps restarting with an error like:
+
+```
+PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange' for queue 'payments.new'
+```
+
+This happens when:
+- `payments.new` was created by an older version without the DLX arguments;
+- the `RetryPolicy` in `src/rabbitmq/routes.py` is changed (the `x-message-ttl` of the `payments.new.retry.N` queues changes).
+
+To fix it, delete the outdated queues and restart the services so they declare the topology again:
+```bash
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new.retry.1
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new.retry.2
+docker compose restart outbox-publisher payment-worker
+```
+> ⚠️ Note: Deleting a queue also deletes the messages in it. Make sure the queue is empty first (`rabbitmqctl list_queues name messages`). Unpublished events stay safe in the Outbox table, but events that are already in the queue are lost.
 
 #### 5. Docker Compose
 

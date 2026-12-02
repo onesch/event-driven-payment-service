@@ -5,12 +5,14 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from src.settings import DATABASE_URL
+from src.settings import DATABASE_URL, DB_MAX_OVERFLOW, DB_POOL_SIZE
 
 
 engine = create_async_engine(
     DATABASE_URL,
     echo=True,
+    pool_size=DB_POOL_SIZE,
+    max_overflow=DB_MAX_OVERFLOW,
 )
 
 async_session_maker = async_sessionmaker(

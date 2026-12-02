@@ -1,6 +1,6 @@
 import logging
 from faststream import AckPolicy
-from faststream.rabbit import RabbitBroker
+from faststream.rabbit import RabbitBroker, Channel
 from faststream.rabbit.annotations import RabbitMessage
 
 from src.payment_worker.schemas.payment import PaymentCreatedEvent
@@ -8,7 +8,7 @@ from src.payment_worker.services.payment_processor import PaymentProcessor
 from src.rabbitmq.retry import get_attempt, publish_retry
 from src.rabbitmq.routes import EVENT_ROUTES
 from src.rabbitmq.topology import build_exchange, build_queue
-from src.settings import RABBITMQ_URL
+from src.settings import RABBITMQ_PREFETCH_COUNT, RABBITMQ_URL
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +17,7 @@ PAYMENT_ROUTE = EVENT_ROUTES["payment.created"]
 broker = RabbitBroker(
     url=RABBITMQ_URL,
     ack_policy=AckPolicy.REJECT_ON_ERROR,
+    default_channel=Channel(prefetch_count=RABBITMQ_PREFETCH_COUNT),
 )
 
 
