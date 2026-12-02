@@ -3,6 +3,7 @@ name: event-driven-payment-service
 services:
   postgres:
     image: postgres:16
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -19,6 +20,7 @@ services:
 
   rabbitmq:
     image: rabbitmq:4-management
+    restart: unless-stopped
     hostname: rabbitmq
     environment:
       RABBITMQ_NODENAME: rabbit@rabbitmq
@@ -34,8 +36,9 @@ services:
     volumes:
       - rabbitmq_data:/var/lib/rabbitmq
 
-  api:
+  payment-api:
     build: .
+    restart: unless-stopped
     command: uv run uvicorn src.payment_service.main:app --host 0.0.0.0 --port 9000
     volumes:
       - .:/app
@@ -43,8 +46,9 @@ services:
       - "127.0.0.1:9000:9000"
     environment:
       DATABASE_URL: postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      PYTHONPATH: /app/src
     depends_on:
       postgres:
         condition: service_healthy
@@ -53,13 +57,33 @@ services:
 
   outbox-publisher:
     build: .
-    command: uv run python -m outbox_service.services.publisher.publisher
+    restart: unless-stopped
+    command: uv run python -m src.outbox_service.services.publisher
     volumes:
       - .:/app
     environment:
       DATABASE_URL: postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
-      PYTHONPATH: /app/src
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  payment-worker:
+    build: .
+    restart: unless-stopped
+    command: uv run faststream run src.payment_worker.main:app
+    volumes:
+      - .:/app
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-}
+      RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
+      RABBITMQ_PREFETCH_COUNT: ${RABBITMQ_PREFETCH_COUNT:-}
     depends_on:
       postgres:
         condition: service_healthy
