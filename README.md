@@ -42,6 +42,12 @@ psql -U <user_name> -d <db_name>
 ```bash
 uv run alembic upgrade head
 ```
+> Note: Use `alembic revision --autogenerate` to create migrations if needed.
+
+3.2 Check migrations:
+```bash
+uv run alembic check
+```
 
 #### 4. RabbitMQ
 
