@@ -13,9 +13,9 @@ from src.payment_worker.consumers.payment_consumer import (
     handle_payment,
     is_retryable,
 )
+from src.payment_worker.schemas.webhook import build_payment_event
 from src.payment_worker.services.payment_processor import PaymentNotFoundError
 from src.webhook_service.exceptions import WebhookDeliveryError
-from src.webhook_service.schemas.webhook import PaymentWebhookPayload
 
 MAX_ATTEMPTS = PAYMENT_ROUTE.retry.max_attempts
 
@@ -195,7 +195,7 @@ async def test_handle_payment_sends_webhook_with_result(
 
     webhook_send.assert_awaited_once_with(
         url=processed_payment.webhook_url,
-        payload=PaymentWebhookPayload.from_payment(processed_payment),
+        event=build_payment_event(processed_payment),
     )
 
 

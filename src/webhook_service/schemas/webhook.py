@@ -1,40 +1,22 @@
 from datetime import datetime
-from decimal import Decimal
 
 from pydantic import BaseModel
 
-from src.payment_service.models.payment import Payment, PaymentStatus
 
+class WebhookEvent[DataT: BaseModel](BaseModel):
+    """
+    Envelope of every webhook notification, whatever its domain.
 
-class PaymentWebhookPayload(BaseModel):
-    """Body of the notification sent to the payment's ``webhook_url``."""
+    The sender only relies on this envelope; the domain that emits the event
+    defines ``data`` and builds the event (see payment_worker.schemas.webhook).
+    """
 
-    event: str
-    payment_id: int
-    status: PaymentStatus
-    amount: Decimal
-    description: str | None
+    # Stable identifier of the event: the same on every delivery attempt,
+    # so the receiver can use it to drop duplicates (delivery is at-least-once).
+    id: str
+    # Event type, e.g. "payment.succeeded"; the receiver routes on it.
+    type: str
+    # When the event happened, not when it was sent: it must not change
+    # between retries of the same event.
     created_at: datetime
-    processed_at: datetime | None
-
-    @classmethod
-    def from_payment(cls, payment: Payment) -> "PaymentWebhookPayload":
-        return cls(
-            event=f"payment.{payment.status.value}",
-            payment_id=payment.id,
-            status=payment.status,
-            amount=payment.amount,
-            description=payment.description,
-            created_at=payment.created_at,
-            processed_at=payment.processed_at,
-        )
-
-    @property
-    def webhook_id(self) -> str:
-        """
-        Stable identifier of this notification.
-
-        It is the same on every delivery attempt, so the receiver can use it
-        to drop duplicates (delivery is at-least-once).
-        """
-        return f"payment-{self.payment_id}-{self.status.value}"
+    data: DataT

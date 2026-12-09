@@ -5,6 +5,7 @@ from faststream.rabbit.annotations import RabbitMessage
 
 from src.settings import RABBITMQ_URL, RABBITMQ_PREFETCH_COUNT
 from src.payment_worker.schemas.payment import PaymentCreatedEvent
+from src.payment_worker.schemas.webhook import build_payment_event
 from src.payment_worker.services.payment_processor import (
     PaymentNotFoundError,
     PaymentProcessor,
@@ -13,7 +14,6 @@ from src.rabbitmq.retry import get_attempt, publish_retry
 from src.rabbitmq.routes import EVENT_ROUTES
 from src.rabbitmq.topology import build_exchange, build_queue
 from src.webhook_service.exceptions import WebhookDeliveryError
-from src.webhook_service.schemas.webhook import PaymentWebhookPayload
 from src.webhook_service.services.webhook_sender import WebhookSender
 
 logger = logging.getLogger(__name__)
@@ -72,7 +72,7 @@ async def handle_payment(
         )
         await webhook_sender.send(
             url=payment.webhook_url,
-            payload=PaymentWebhookPayload.from_payment(payment),
+            event=build_payment_event(payment),
         )
 
     # Errors that end in the DLQ are re-raised and FastStream logs them with

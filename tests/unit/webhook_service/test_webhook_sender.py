@@ -1,22 +1,33 @@
 import json
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timezone
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
-from src.payment_service.models.payment import PaymentStatus
 from src.webhook_service.exceptions import WebhookDeliveryError
-from src.webhook_service.schemas.webhook import PaymentWebhookPayload
+from src.webhook_service.schemas.webhook import WebhookEvent
 from src.webhook_service.services import webhook_sender as sender_module
 from src.webhook_service.services.webhook_sender import WebhookSender
-from tests.fixtures.payment_worker import make_payment
 
 WEBHOOK_URL = "https://merchant.example.com/webhooks/payments"
 
 
+class SampleData(BaseModel):
+    """Any domain payload: the sender must not depend on its shape."""
+
+    order_id: int
+
+
 @pytest.fixture
-def payload() -> PaymentWebhookPayload:
-    return PaymentWebhookPayload.from_payment(make_payment(PaymentStatus.SUCCEEDED))
+def event() -> WebhookEvent[SampleData]:
+    return WebhookEvent[SampleData](
+        id="order-7-shipped",
+        type="order.shipped",
+        created_at=datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc),
+        data=SampleData(order_id=7),
+    )
 
 
 @pytest.fixture
@@ -54,53 +65,34 @@ async def make_sender() -> AsyncIterator[Callable[[httpx.MockTransport], Webhook
         await sender.close()
 
 
-# Test cases for the payload
-
-
-def test_payload_from_payment():
-    payment = make_payment(PaymentStatus.FAILED, payment_id=7)
-
-    payload = PaymentWebhookPayload.from_payment(payment)
-
-    assert payload.event == "payment.failed"
-    assert payload.payment_id == 7
-    assert payload.status is PaymentStatus.FAILED
-    assert payload.amount == payment.amount
-    assert payload.processed_at == payment.processed_at
-    assert payload.webhook_id == "payment-7-failed"
-
-
-def test_payload_serializes_amount_as_exact_string(payload):
-    body = json.loads(payload.model_dump_json())
-
-    assert body["amount"] == "100.00"
-    assert body["status"] == "succeeded"
-    assert body["created_at"] == "2026-11-26T12:00:00Z"
-
-
 # Test cases for the HTTP request
 
 
-async def test_send_posts_json_payload(make_sender, respond_with, requests, payload):
+async def test_send_posts_event_as_json(make_sender, respond_with, requests, event):
     sender = make_sender(respond_with(200))
 
-    await sender.send(WEBHOOK_URL, payload)
+    await sender.send(WEBHOOK_URL, event)
 
     (request,) = requests
     assert request.method == "POST"
     assert str(request.url) == WEBHOOK_URL
     assert request.headers["Content-Type"] == "application/json"
-    assert json.loads(request.content) == json.loads(payload.model_dump_json())
+    assert json.loads(request.content) == {
+        "id": "order-7-shipped",
+        "type": "order.shipped",
+        "created_at": "2026-11-26T12:00:00Z",
+        "data": {"order_id": 7},
+    }
 
 
-async def test_send_sets_webhook_headers(make_sender, respond_with, requests, payload):
+async def test_send_sets_webhook_headers(make_sender, respond_with, requests, event):
     sender = make_sender(respond_with(200))
 
-    await sender.send(WEBHOOK_URL, payload)
+    await sender.send(WEBHOOK_URL, event)
 
     (request,) = requests
-    assert request.headers["X-Webhook-Id"] == "payment-42-succeeded"
-    assert request.headers["X-Webhook-Event"] == "payment.succeeded"
+    assert request.headers["X-Webhook-Id"] == "order-7-shipped"
+    assert request.headers["X-Webhook-Event"] == "order.shipped"
 
 
 async def test_default_client_configuration():
@@ -119,10 +111,10 @@ async def test_default_client_configuration():
 
 
 @pytest.mark.parametrize("status_code", [200, 201, 202, 204])
-async def test_send_accepts_any_2xx(make_sender, respond_with, payload, status_code):
+async def test_send_accepts_any_2xx(make_sender, respond_with, event, status_code):
     sender = make_sender(respond_with(status_code))
 
-    await sender.send(WEBHOOK_URL, payload)
+    await sender.send(WEBHOOK_URL, event)
 
 
 @pytest.mark.parametrize(
@@ -130,12 +122,12 @@ async def test_send_accepts_any_2xx(make_sender, respond_with, payload, status_c
     [500, 502, 503, 504, 408, 425, 429],
 )
 async def test_send_temporary_error_is_retryable(
-    make_sender, respond_with, payload, status_code,
+    make_sender, respond_with, event, status_code,
 ):
     sender = make_sender(respond_with(status_code))
 
     with pytest.raises(WebhookDeliveryError) as exc_info:
-        await sender.send(WEBHOOK_URL, payload)
+        await sender.send(WEBHOOK_URL, event)
 
     assert exc_info.value.retryable is True
     assert exc_info.value.reason == f"HTTP {status_code}"
@@ -147,13 +139,13 @@ async def test_send_temporary_error_is_retryable(
     [301, 302, 400, 401, 403, 404, 410, 422],
 )
 async def test_send_final_error_is_not_retryable(
-    make_sender, respond_with, payload, status_code,
+    make_sender, respond_with, event, status_code,
 ):
     """Redirects are not followed and most 4xx will not change on retry."""
     sender = make_sender(respond_with(status_code))
 
     with pytest.raises(WebhookDeliveryError) as exc_info:
-        await sender.send(WEBHOOK_URL, payload)
+        await sender.send(WEBHOOK_URL, event)
 
     assert exc_info.value.retryable is False
 
@@ -171,11 +163,11 @@ async def test_send_final_error_is_not_retryable(
     ],
     ids=["connect_error", "connect_timeout", "read_timeout", "disconnected"],
 )
-async def test_send_network_error_is_retryable(make_sender, respond_with, payload, error):
+async def test_send_network_error_is_retryable(make_sender, respond_with, event, error):
     sender = make_sender(respond_with(error=error))
 
     with pytest.raises(WebhookDeliveryError) as exc_info:
-        await sender.send(WEBHOOK_URL, payload)
+        await sender.send(WEBHOOK_URL, event)
 
     assert exc_info.value.retryable is True
     assert exc_info.value.__cause__ is error

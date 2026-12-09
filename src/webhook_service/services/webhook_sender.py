@@ -3,7 +3,7 @@ import logging
 import httpx
 
 from src.webhook_service.exceptions import WebhookDeliveryError
-from src.webhook_service.schemas.webhook import PaymentWebhookPayload
+from src.webhook_service.schemas.webhook import WebhookEvent
 
 logger = logging.getLogger(__name__)
 
@@ -32,20 +32,22 @@ class WebhookSender:
             headers={"User-Agent": USER_AGENT},
         )
 
-    async def send(self, url: str, payload: PaymentWebhookPayload) -> None:
+    async def send(self, url: str, event: WebhookEvent) -> None:
         """
-        POST the payload to ``url``.
+        POST the event to ``url`` as JSON.
 
         Returns on any 2xx response, otherwise raises ``WebhookDeliveryError``.
         """
         try:
             response = await self._client.post(
                 url,
-                content=payload.model_dump_json(),
+                content=event.model_dump_json(),
+                # Id and type are duplicated in headers so the receiver can
+                # dedupe and route without parsing the body.
                 headers={
                     "Content-Type": "application/json",
-                    "X-Webhook-Id": payload.webhook_id,
-                    "X-Webhook-Event": payload.event,
+                    "X-Webhook-Id": event.id,
+                    "X-Webhook-Event": event.type,
                 },
             )
         except httpx.TransportError as exc:
@@ -58,8 +60,9 @@ class WebhookSender:
 
         if response.is_success:
             logger.info(
-                "Webhook delivered: webhook_id=%s, status_code=%s",
-                payload.webhook_id,
+                "Webhook delivered: id=%s, type=%s, status_code=%s",
+                event.id,
+                event.type,
                 response.status_code,
             )
             return
