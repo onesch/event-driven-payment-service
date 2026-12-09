@@ -20,6 +20,7 @@ def payment_data() -> dict:
         "idempotency_key": "idem-key-123",
         "amount": Decimal("100.00"),
         "description": "Test payment",
+        "webhook_url": "https://merchant.example.com/webhooks/payments",
         "status": PaymentStatus.PENDING,
         "created_at": datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
         "processed_at": None,
@@ -38,6 +39,7 @@ def payment_create() -> PaymentCreate:
     return PaymentCreate(
         amount=Decimal("100.00"),
         description="Test payment",
+        webhook_url="https://merchant.example.com/webhooks/payments",
     )
 
 

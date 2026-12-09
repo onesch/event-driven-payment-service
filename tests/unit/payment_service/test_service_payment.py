@@ -51,6 +51,7 @@ async def test_create_payment_success(payment_service, payment, payment_create):
         idempotency_key=payment.idempotency_key,
         amount=payment_create.amount,
         description=payment_create.description,
+        webhook_url=str(payment_create.webhook_url),
     )
 
 
@@ -99,6 +100,7 @@ async def test_create_payment_repeated_request_equal_amount_different_scale(
     payment_create = PaymentCreate(
         amount=Decimal("100.0"),
         description=payment.description,
+        webhook_url=payment.webhook_url,
     )
     result = await payment_service.create(payment_create, payment.idempotency_key)
 
@@ -119,6 +121,18 @@ async def test_create_payment_repeated_request_equal_amount_different_scale(
         ("description", "Original", "Different"),
         ("description", None, "Added description"),
         ("description", "Original", None),
+
+        # Webhook URL conflicts
+        (
+            "webhook_url",
+            "https://merchant.example.com/webhooks/old",
+            "https://merchant.example.com/webhooks/new",
+        ),
+        (
+            "webhook_url",
+            "http://127.0.0.1:9000/health",
+            "http://payment-api:9000/health",
+        ),
     ],
     ids=[
         "amount_one_cent_more",
@@ -127,6 +141,8 @@ async def test_create_payment_repeated_request_equal_amount_different_scale(
         "description_changed",
         "description_added",
         "description_removed",
+        "webhook_url_path_changed",
+        "webhook_url_host_changed",
     ],
 )
 async def test_create_payment_conflict_on_different_data(
@@ -143,6 +159,7 @@ async def test_create_payment_conflict_on_different_data(
     payment_data = {
         "amount": payment.amount,
         "description": payment.description,
+        "webhook_url": payment.webhook_url,
     }
     payment_data[field] = requested_value
 

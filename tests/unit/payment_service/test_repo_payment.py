@@ -78,12 +78,14 @@ async def test_create_payment(payment_repository):
         idempotency_key="idem-key-123",
         amount=Decimal("100.00"),
         description="Test payment",
+        webhook_url="https://merchant.example.com/webhooks/payments",
     )
 
     assert isinstance(result, Payment)
     assert result.idempotency_key == "idem-key-123"
     assert result.amount == Decimal("100.00")
     assert result.description == "Test payment"
+    assert result.webhook_url == "https://merchant.example.com/webhooks/payments"
 
     assert added_instances == [result]
     payment_repository.session.flush.assert_awaited_once_with()
@@ -104,6 +106,7 @@ async def test_create_payment_flush_error_does_not_refresh(payment_repository):
             idempotency_key="idem-key-123",
             amount=Decimal("100.00"),
             description=None,
+            webhook_url="https://merchant.example.com/webhooks/payments",
         )
 
     payment_repository.session.refresh.assert_not_awaited()

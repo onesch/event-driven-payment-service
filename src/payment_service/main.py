@@ -12,6 +12,7 @@ def create_app() -> FastAPI:
     app = FastAPI()
 
     @app.get("/health")
+    @app.post("/health")
     async def health():
         return {"status": "ok"}
 

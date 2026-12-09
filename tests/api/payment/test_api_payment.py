@@ -14,6 +14,7 @@ from src.payment_service.schemas.payment import PaymentCreate
 
 
 CREATED_AT = datetime(2026, 11, 9, 12, 0, tzinfo=timezone.utc)
+WEBHOOK_URL = "https://merchant.example.com/webhooks/payments"
 
 
 # helper functions for e2e tests
@@ -121,6 +122,7 @@ async def test_create_payment_accepted(
         json={
             "amount": "100.00",
             "description": "Test payment",
+            "webhook_url": WEBHOOK_URL,
         },
         headers={"Idempotency-Key": "idem-key-123"},
     )
@@ -139,6 +141,7 @@ async def test_create_payment_accepted(
     assert isinstance(args[0], PaymentCreate)
     assert args[0].amount == Decimal("100.00")
     assert args[0].description == "Test payment"
+    assert str(args[0].webhook_url) == WEBHOOK_URL
     assert args[1] == "idem-key-123"
 
 
@@ -151,7 +154,7 @@ async def test_create_payment_response_contains_only_public_fields(
 
     response = await client.post(
         "/api/v1/payments/",
-        json={"amount": "100.00"},
+        json={"amount": "100.00", "webhook_url": WEBHOOK_URL},
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
@@ -168,7 +171,7 @@ async def test_create_payment_missing_idempotency_key(
 ):
     response = await client.post(
         "/api/v1/payments/",
-        json={"amount": "100.00"},
+        json={"amount": "100.00", "webhook_url": WEBHOOK_URL},
     )
 
     assert response.status_code == http_status.HTTP_422_UNPROCESSABLE_CONTENT
@@ -182,7 +185,7 @@ async def test_create_payment_missing_amount(
 ):
     response = await client.post(
         "/api/v1/payments/",
-        json={},
+        json={"webhook_url": WEBHOOK_URL},
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
@@ -203,7 +206,7 @@ async def test_create_payment_invalid_amount(
 ):
     response = await client.post(
         "/api/v1/payments/",
-        json={"amount": amount},
+        json={"amount": amount, "webhook_url": WEBHOOK_URL},
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
@@ -218,7 +221,7 @@ async def test_create_payment_amount_too_many_decimal_places(
 ):
     response = await client.post(
         "/api/v1/payments/",
-        json={"amount": "10.999"},
+        json={"amount": "10.999", "webhook_url": WEBHOOK_URL},
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
@@ -234,7 +237,7 @@ async def test_create_payment_amount_exceeds_max_digits(
     # Numeric(12, 2) allows at most 10 digits before the decimal point.
     response = await client.post(
         "/api/v1/payments/",
-        json={"amount": "12345678901.45"},
+        json={"amount": "12345678901.45", "webhook_url": WEBHOOK_URL},
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
@@ -252,11 +255,50 @@ async def test_create_payment_description_too_long(
         json={
             "amount": "100.00",
             "description": "x" * 256,
+            "webhook_url": WEBHOOK_URL,
         },
         headers={"Idempotency-Key": "idem-key-123"},
     )
 
     assert response.status_code == http_status.HTTP_422_UNPROCESSABLE_CONTENT
+    api_payment_service.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_payment_missing_webhook_url(
+    client: AsyncClient,
+    api_payment_service: AsyncMock,
+):
+    response = await client.post(
+        "/api/v1/payments/",
+        json={"amount": "100.00"},
+        headers={"Idempotency-Key": "idem-key-123"},
+    )
+
+    assert response.status_code == http_status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"][0]["loc"] == ["body", "webhook_url"]
+    api_payment_service.create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "webhook_url",
+    ["not-a-url", "merchant.example.com/hook", "ftp://merchant.example.com/hook", ""],
+    ids=["plain_text", "no_scheme", "non_http_scheme", "empty"],
+)
+async def test_create_payment_invalid_webhook_url(
+    client: AsyncClient,
+    api_payment_service: AsyncMock,
+    webhook_url: str,
+):
+    response = await client.post(
+        "/api/v1/payments/",
+        json={"amount": "100.00", "webhook_url": webhook_url},
+        headers={"Idempotency-Key": "idem-key-123"},
+    )
+
+    assert response.status_code == http_status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert response.json()["detail"][0]["loc"] == ["body", "webhook_url"]
     api_payment_service.create.assert_not_awaited()
 
 
@@ -292,6 +334,7 @@ async def test_create_payment_conflicting_idempotency_key(
         json={
             "amount": "100.00",
             "description": "Test payment",
+            "webhook_url": WEBHOOK_URL,
         },
         headers={"Idempotency-Key": "idem-key-123"},
     )

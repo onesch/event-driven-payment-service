@@ -33,6 +33,7 @@ class PaymentService:
             if (
                 existing_payment.amount != payment.amount
                 or existing_payment.description != payment.description
+                or existing_payment.webhook_url != str(payment.webhook_url)
             ):
                 raise ConflictException(
                     detail=(
@@ -45,6 +46,7 @@ class PaymentService:
             idempotency_key=idempotency_key,
             amount=payment.amount,
             description=payment.description,
+            webhook_url=str(payment.webhook_url),
         )
 
         await self.outbox_repository.create(

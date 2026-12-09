@@ -42,9 +42,9 @@ class Payment(Base):
 
     # currency
     # metadata_json
-    # webhook_url
 
     status: Mapped[PaymentStatus] = mapped_column(payment_status_type, default=PaymentStatus.PENDING, nullable=False)
+    webhook_url: Mapped[str] = mapped_column(String(2048), nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
