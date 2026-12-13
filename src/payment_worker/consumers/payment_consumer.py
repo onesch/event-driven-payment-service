@@ -3,7 +3,11 @@ from faststream import AckPolicy
 from faststream.rabbit import RabbitBroker, Channel
 from faststream.rabbit.annotations import RabbitMessage
 
-from src.settings import RABBITMQ_URL, RABBITMQ_PREFETCH_COUNT
+from src.settings import (
+    RABBITMQ_PREFETCH_COUNT,
+    RABBITMQ_URL,
+    IS_WEBHOOK_ALLOW_PRIVATE_URLS,
+)
 from src.payment_worker.schemas.payment import PaymentCreatedEvent
 from src.payment_worker.schemas.webhook import build_payment_event
 from src.payment_worker.services.payment_processor import (
@@ -14,6 +18,7 @@ from src.rabbitmq.retry import get_attempt, publish_retry
 from src.rabbitmq.routes import EVENT_ROUTES
 from src.rabbitmq.topology import build_exchange, build_queue
 from src.webhook_service.exceptions import WebhookDeliveryError
+from src.webhook_service.services.destination_guard import DestinationGuard
 from src.webhook_service.services.webhook_sender import WebhookSender
 
 logger = logging.getLogger(__name__)
@@ -26,7 +31,9 @@ broker = RabbitBroker(
     default_channel=Channel(prefetch_count=RABBITMQ_PREFETCH_COUNT),
 )
 
-webhook_sender = WebhookSender()
+webhook_sender = WebhookSender(
+    guard=DestinationGuard(allow_private_urls=IS_WEBHOOK_ALLOW_PRIVATE_URLS),
+)
 
 
 def is_retryable(exc: Exception) -> bool:

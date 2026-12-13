@@ -84,6 +84,8 @@ services:
       DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-}
       RABBITMQ_URL: amqp://${RABBITMQ_USER}:${RABBITMQ_PASSWORD}@rabbitmq:5672/
       RABBITMQ_PREFETCH_COUNT: ${RABBITMQ_PREFETCH_COUNT:-}
+      # Local stack: allow webhooks to services in the Docker network.
+      IS_WEBHOOK_ALLOW_PRIVATE_URLS: ${IS_WEBHOOK_ALLOW_PRIVATE_URLS:-true}
     depends_on:
       postgres:
         condition: service_healthy

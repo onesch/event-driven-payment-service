@@ -4,6 +4,7 @@ import httpx
 
 from src.webhook_service.exceptions import WebhookDeliveryError
 from src.webhook_service.schemas.webhook import WebhookEvent
+from src.webhook_service.services.destination_guard import DestinationGuard
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +22,18 @@ class WebhookSender:
 
     One instance (and its connection pool) is shared by the whole worker;
     call ``close()`` on shutdown (see payment_worker.main).
+
+    Every URL is checked by ``guard`` before sending; by default only public
+    addresses are allowed (see DestinationGuard).
     """
 
-    def __init__(self, client: httpx.AsyncClient | None = None):
+    def __init__(
+        self,
+        client: httpx.AsyncClient | None = None,
+        *,
+        guard: DestinationGuard | None = None,
+    ):
+        self._guard = guard or DestinationGuard()
         self._client = client or httpx.AsyncClient(
             timeout=DEFAULT_TIMEOUT,
             # A redirect is treated as a failed delivery, not followed:
@@ -38,6 +48,8 @@ class WebhookSender:
 
         Returns on any 2xx response, otherwise raises ``WebhookDeliveryError``.
         """
+        await self._guard.check(url)
+
         try:
             response = await self._client.post(
                 url,

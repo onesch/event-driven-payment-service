@@ -1,6 +1,7 @@
 import json
 from collections.abc import AsyncIterator, Callable
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -9,11 +10,10 @@ from pydantic import BaseModel
 from src.webhook_service.exceptions import WebhookDeliveryError
 from src.webhook_service.schemas.webhook import WebhookEvent
 from src.webhook_service.services import webhook_sender as sender_module
+from src.webhook_service.services.destination_guard import DestinationGuard
 from src.webhook_service.services.webhook_sender import WebhookSender
 
 WEBHOOK_URL = "https://merchant.example.com/webhooks/payments"
-
-
 class SampleData(BaseModel):
     """Any domain payload: the sender must not depend on its shape."""
 
@@ -51,11 +51,17 @@ def respond_with(requests) -> Callable[..., httpx.MockTransport]:
 
 
 @pytest.fixture
-async def make_sender() -> AsyncIterator[Callable[[httpx.MockTransport], WebhookSender]]:
+def guard() -> AsyncMock:
+    """Destination check stub: every URL is allowed unless a test says otherwise."""
+    return AsyncMock(spec=DestinationGuard)
+
+
+@pytest.fixture
+async def make_sender(guard) -> AsyncIterator[Callable[[httpx.MockTransport], WebhookSender]]:
     senders: list[WebhookSender] = []
 
     def factory(transport: httpx.MockTransport) -> WebhookSender:
-        sender = WebhookSender(httpx.AsyncClient(transport=transport))
+        sender = WebhookSender(httpx.AsyncClient(transport=transport), guard=guard)
         senders.append(sender)
         return sender
 
@@ -103,6 +109,8 @@ async def test_default_client_configuration():
         assert client.timeout == sender_module.DEFAULT_TIMEOUT
         assert client.follow_redirects is False
         assert client.headers["User-Agent"] == sender_module.USER_AGENT
+        assert isinstance(sender._guard, DestinationGuard)
+        assert sender._guard.allow_private_urls is False
     finally:
         await sender.close()
 
@@ -184,3 +192,31 @@ async def test_close_closes_http_client(respond_with):
     await sender.close()
 
     assert client.is_closed
+
+
+# Test cases for the destination check
+
+
+async def test_send_checks_destination_before_request(
+    make_sender, respond_with, requests, guard, event,
+):
+    sender = make_sender(respond_with(200))
+
+    await sender.send(WEBHOOK_URL, event)
+
+    guard.check.assert_awaited_once_with(WEBHOOK_URL)
+    assert len(requests) == 1
+
+
+async def test_send_does_not_send_to_refused_destination(
+    make_sender, respond_with, requests, guard, event,
+):
+    error = WebhookDeliveryError(WEBHOOK_URL, "destination is not a public address", retryable=False)
+    guard.check.side_effect = error
+    sender = make_sender(respond_with(200))
+
+    with pytest.raises(WebhookDeliveryError) as exc_info:
+        await sender.send(WEBHOOK_URL, event)
+
+    assert exc_info.value is error
+    assert requests == []
