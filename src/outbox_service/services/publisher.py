@@ -8,8 +8,7 @@ from faststream.rabbit import RabbitBroker
 from src.database.database import async_session_maker
 from src.outbox_service.repositories.outbox import OutboxRepository
 from src.rabbitmq.routes import EVENT_ROUTES
-from src.rabbitmq.topology import build_exchange, declare_topology
-from src.settings import RABBITMQ_URL
+from src.rabbitmq.topology import build_exchange
 
 logger = logging.getLogger(__name__)
 
@@ -199,19 +198,3 @@ class OutboxPublisher:
                 )
 
             await asyncio.sleep(interval)
-
-
-async def main() -> None:
-    """Initialize RabbitMQ topology and start the publisher."""
-
-    broker = RabbitBroker(url=RABBITMQ_URL)
-
-    async with broker:
-        await declare_topology(broker)
-
-        publisher = OutboxPublisher(broker)
-        await publisher.run()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())

@@ -3,12 +3,23 @@ from faststream import AckPolicy
 from faststream.rabbit import RabbitBroker, Channel
 from faststream.rabbit.annotations import RabbitMessage
 
+from src.settings import (
+    RABBITMQ_PREFETCH_COUNT,
+    RABBITMQ_URL,
+    IS_WEBHOOK_ALLOW_PRIVATE_URLS,
+)
 from src.payment_worker.schemas.payment import PaymentCreatedEvent
-from src.payment_worker.services.payment_processor import PaymentProcessor
+from src.payment_worker.schemas.webhook import build_payment_event
+from src.payment_worker.services.payment_processor import (
+    PaymentNotFoundError,
+    PaymentProcessor,
+)
 from src.rabbitmq.retry import get_attempt, publish_retry
 from src.rabbitmq.routes import EVENT_ROUTES
 from src.rabbitmq.topology import build_exchange, build_queue
-from src.settings import RABBITMQ_PREFETCH_COUNT, RABBITMQ_URL
+from src.webhook_service.exceptions import WebhookDeliveryError
+from src.webhook_service.services.destination_guard import DestinationGuard
+from src.webhook_service.services.webhook_sender import WebhookSender
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +31,19 @@ broker = RabbitBroker(
     default_channel=Channel(prefetch_count=RABBITMQ_PREFETCH_COUNT),
 )
 
+webhook_sender = WebhookSender(
+    guard=DestinationGuard(allow_private_urls=IS_WEBHOOK_ALLOW_PRIVATE_URLS),
+)
+
+
+def is_retryable(exc: Exception) -> bool:
+    """Whether another attempt at the same message could succeed."""
+    if isinstance(exc, PaymentNotFoundError):
+        return False
+    if isinstance(exc, WebhookDeliveryError):
+        return exc.retryable
+    return True
+
 
 @broker.subscriber(
     queue=build_queue(PAYMENT_ROUTE),
@@ -29,7 +53,14 @@ async def handle_payment(
     message: PaymentCreatedEvent,
     raw_message: RabbitMessage,
 ) -> None:
-    """Consume payment.created events and process payments."""
+    """
+    Consume payment.created events:
+    process the payment and notify the client.
+
+    A failed webhook retries the whole message. That is safe because
+    processing is idempotent: on a retry the stored result is reused and
+    only the webhook is sent again.
+    """
 
     payment_id = message.payment_id
     attempt = get_attempt(raw_message)
@@ -43,29 +74,55 @@ async def handle_payment(
     )
 
     try:
-        await PaymentProcessor.process(payment_id=payment_id)
+        payment = await PaymentProcessor.process(
+            payment_id=payment_id,
+        )
+        await webhook_sender.send(
+            url=payment.webhook_url,
+            event=build_payment_event(payment),
+        )
 
-    except Exception:
+    # Errors that end in the DLQ are re-raised and FastStream logs them with
+    # the full traceback, so they are logged here only as one short line.
+    except Exception as exc:
+        if not is_retryable(exc):
+            logger.error(
+                "Payment event failed with a permanent error, "
+                "moving to DLQ: payment_id=%s, error=%s",
+                payment_id,
+                exc,
+            )
+            raise
+
         if attempt >= max_attempts:
-            logger.exception(
+            logger.error(
                 "Payment processing failed after %s attempts, "
-                "moving to DLQ: payment_id=%s",
+                "moving to DLQ: payment_id=%s, error=%s",
                 attempt,
                 payment_id,
+                exc,
             )
             raise
 
         retry = await publish_retry(broker, raw_message, PAYMENT_ROUTE)
 
-        logger.exception(
+        # A failed webhook is an expected outcome: one line is enough.
+        # Anything else may be a bug, so keep its traceback.
+        logger.warning(
             "Payment processing failed, retry %s scheduled in %s ms: "
-            "payment_id=%s, attempt=%s/%s",
+            "payment_id=%s, attempt=%s/%s, error=%s",
             retry,
             PAYMENT_ROUTE.retry.delay_ms(retry),
             payment_id,
             attempt,
             max_attempts,
+            exc,
+            exc_info=not isinstance(exc, WebhookDeliveryError),
         )
         return
 
-    logger.info("Payment processed: payment_id=%s", payment_id)
+    logger.info(
+        "Payment processed: payment_id=%s, status=%s",
+        payment_id,
+        payment.status.value,
+    )

@@ -11,7 +11,11 @@ from src.payment_worker.consumers import payment_consumer as consumer_module
 from src.payment_worker.consumers.payment_consumer import (
     PAYMENT_ROUTE,
     handle_payment,
+    is_retryable,
 )
+from src.payment_worker.schemas.webhook import build_payment_event
+from src.payment_worker.services.payment_processor import PaymentNotFoundError
+from src.webhook_service.exceptions import WebhookDeliveryError
 
 MAX_ATTEMPTS = PAYMENT_ROUTE.retry.max_attempts
 
@@ -102,9 +106,9 @@ async def test_handle_payment_logs_processing(
         f"attempt=1/{MAX_ATTEMPTS}"
     ) in caplog.text
     assert (
-        f"Payment processed: payment_id={payment_event.payment_id}"
-        in caplog.text
-    )
+        f"Payment processed: payment_id={payment_event.payment_id}, "
+        "status=succeeded"
+    ) in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -175,6 +179,233 @@ async def test_handle_payment_retry_publish_failure_propagates(
 
     with pytest.raises(ConnectionError, match="rabbitmq unavailable"):
         await handle_payment(payment_event, raw_payment_message)
+
+
+# Test cases for the webhook notification
+
+
+async def test_handle_payment_sends_webhook_with_result(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    processed_payment,
+    webhook_send,
+):
+    await handle_payment(payment_event, raw_payment_message)
+
+    webhook_send.assert_awaited_once_with(
+        url=processed_payment.webhook_url,
+        event=build_payment_event(processed_payment),
+    )
+
+
+async def test_handle_payment_sends_webhook_after_processing(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    webhook_send,
+):
+    """The client is told only about a result that is already committed."""
+    calls = []
+    processor_process.side_effect = (
+        lambda **kwargs: calls.append("process") or processor_process.return_value
+    )
+    webhook_send.side_effect = lambda **kwargs: calls.append("send")
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    assert calls == ["process", "send"]
+
+
+async def test_handle_payment_processing_error_skips_webhook(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+):
+    processor_process.side_effect = RuntimeError("processing failed")
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    webhook_send.assert_not_awaited()
+
+
+async def test_handle_payment_retryable_webhook_error_schedules_retry(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+):
+    webhook_send.side_effect = WebhookDeliveryError(
+        "https://merchant.example.com", "HTTP 503", retryable=True,
+    )
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    retry_publisher.assert_awaited_once_with(
+        consumer_module.broker,
+        raw_payment_message,
+        PAYMENT_ROUTE,
+    )
+
+
+async def test_handle_payment_retryable_webhook_error_on_last_attempt_propagates(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+    caplog,
+):
+    raw_payment_message.headers = {RETRY_COUNT_HEADER: MAX_ATTEMPTS - 1}
+    webhook_send.side_effect = WebhookDeliveryError(
+        "https://merchant.example.com", "HTTP 503", retryable=True,
+    )
+
+    with pytest.raises(WebhookDeliveryError):
+        await handle_payment(payment_event, raw_payment_message)
+
+    retry_publisher.assert_not_awaited()
+    assert f"failed after {MAX_ATTEMPTS} attempts, moving to DLQ" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        WebhookDeliveryError(
+            "https://merchant.example.com", "HTTP 404", retryable=False,
+        ),
+        PaymentNotFoundError("Payment 42 not found"),
+    ],
+    ids=["webhook_rejected", "payment_not_found"],
+)
+async def test_handle_payment_permanent_error_goes_to_dlq_without_retry(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+    caplog,
+    error,
+):
+    """Retrying cannot fix a permanent error, so the first attempt is the last."""
+    webhook_send.side_effect = error
+
+    with pytest.raises(type(error)):
+        await handle_payment(payment_event, raw_payment_message)
+
+    retry_publisher.assert_not_awaited()
+    assert "permanent error, moving to DLQ" in caplog.text
+
+
+def _consumer_records(caplog, level: int) -> list[logging.LogRecord]:
+    return [
+        record
+        for record in caplog.records
+        if record.name == consumer_module.logger.name and record.levelno == level
+    ]
+
+
+async def test_handle_payment_webhook_retry_is_logged_without_traceback(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+    caplog,
+):
+    """A failed webhook is expected: one warning line, no traceback."""
+    webhook_send.side_effect = WebhookDeliveryError(
+        "http://127.0.0.1:9000/health", "ConnectError: refused", retryable=True,
+    )
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    (record,) = _consumer_records(caplog, logging.WARNING)
+    assert not record.exc_info
+    assert "retry 1 scheduled" in record.getMessage()
+    assert "ConnectError: refused" in record.getMessage()
+    assert not _consumer_records(caplog, logging.ERROR)
+
+
+async def test_handle_payment_unexpected_error_retry_keeps_traceback(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    caplog,
+):
+    """An unexpected error may be a bug, so its traceback is kept."""
+    processor_process.side_effect = RuntimeError("processing failed")
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    (record,) = _consumer_records(caplog, logging.WARNING)
+    assert record.exc_info is not None
+    assert record.exc_info[0] is RuntimeError
+
+
+@pytest.mark.parametrize(
+    ("headers", "error", "expected_message"),
+    [
+        (
+            {RETRY_COUNT_HEADER: MAX_ATTEMPTS - 1},
+            WebhookDeliveryError("u", "HTTP 503", retryable=True),
+            "moving to DLQ",
+        ),
+        (
+            {},
+            WebhookDeliveryError("u", "HTTP 404", retryable=False),
+            "permanent error, moving to DLQ",
+        ),
+    ],
+    ids=["last_attempt", "permanent_error"],
+)
+async def test_handle_payment_dlq_is_logged_once_without_traceback(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+    caplog,
+    headers,
+    error,
+    expected_message,
+):
+    """FastStream logs the re-raised error with its traceback; do not repeat it."""
+    raw_payment_message.headers = headers
+    webhook_send.side_effect = error
+
+    with pytest.raises(WebhookDeliveryError):
+        await handle_payment(payment_event, raw_payment_message)
+
+    (record,) = _consumer_records(caplog, logging.ERROR)
+    assert record.exc_info is None
+    assert expected_message in record.getMessage()
+    assert str(error) in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (RuntimeError("boom"), True),
+        (ConnectionError("db down"), True),
+        (WebhookDeliveryError("u", "HTTP 503", retryable=True), True),
+        (WebhookDeliveryError("u", "HTTP 400", retryable=False), False),
+        (PaymentNotFoundError("missing"), False),
+    ],
+    ids=[
+        "unexpected_error",
+        "connection_error",
+        "webhook_temporary",
+        "webhook_permanent",
+        "payment_not_found",
+    ],
+)
+def test_is_retryable(error, expected):
+    assert is_retryable(error) is expected
 
 
 # Test cases for messages delivered through the broker

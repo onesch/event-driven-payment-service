@@ -1,9 +1,12 @@
 import pytest
 from collections.abc import AsyncIterator
+from datetime import datetime, timezone
+from decimal import Decimal
 from unittest.mock import AsyncMock, Mock
 from faststream.rabbit import RabbitBroker, TestRabbitBroker
 from faststream.rabbit.message import RabbitMessage
 
+from src.payment_service.models.payment import Payment, PaymentStatus
 from src.payment_worker.consumers import payment_consumer as consumer_module
 from src.payment_worker.schemas.payment import PaymentCreatedEvent
 from src.payment_worker.services import payment_processor as processor_module
@@ -22,13 +25,60 @@ def payment_event(payment_message) -> PaymentCreatedEvent:
     return PaymentCreatedEvent(**payment_message)
 
 
+def make_payment(
+    status: PaymentStatus = PaymentStatus.PENDING,
+    payment_id: int = 42,
+) -> Payment:
+    """Detached ``Payment`` as the processor loads it from the database."""
+    processed = status != PaymentStatus.PENDING
+
+    return Payment(
+        id=payment_id,
+        idempotency_key="test-idempotency-key",
+        amount=Decimal("100.00"),
+        description="Test payment",
+        status=status,
+        webhook_url="https://merchant.example.com/webhooks/payments",
+        created_at=datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc),
+        processed_at=(
+            datetime(2026, 11, 26, 12, 0, 3, tzinfo=timezone.utc)
+            if processed
+            else None
+        ),
+    )
+
+
 @pytest.fixture
-def processor_session_maker(monkeypatch) -> Mock:
-    """Mock the global async SQLAlchemy session factory used by the processor."""
+def pending_payment() -> Payment:
+    return make_payment(PaymentStatus.PENDING)
+
+
+@pytest.fixture
+def processed_payment() -> Payment:
+    return make_payment(PaymentStatus.SUCCEEDED)
+
+
+@pytest.fixture
+def processor_session_maker(
+    monkeypatch,
+    pending_payment,
+    processed_payment,
+) -> Mock:
+    """
+    Mock the global async SQLAlchemy session factory used by the processor.
+
+    Every ``async with`` block gets the same session. By default it loads
+    a pending payment and the UPDATE returns it with a final status.
+    """
     session = AsyncMock()
     session.__aenter__.return_value = session
     # Do not suppress exceptions raised inside the ``async with`` block.
     session.__aexit__.return_value = False
+
+    session.get.return_value = pending_payment
+    session.execute.return_value = Mock(
+        scalar_one_or_none=Mock(return_value=processed_payment),
+    )
 
     maker = Mock(return_value=session)
     monkeypatch.setattr(
@@ -71,9 +121,9 @@ def payment_outcome(monkeypatch) -> Mock:
 
 
 @pytest.fixture
-def processor_process(monkeypatch) -> AsyncMock:
+def processor_process(monkeypatch, processed_payment) -> AsyncMock:
     """Mock ``PaymentProcessor.process`` used by the consumer handler."""
-    process = AsyncMock()
+    process = AsyncMock(return_value=processed_payment)
 
     monkeypatch.setattr(
         consumer_module,
@@ -82,6 +132,14 @@ def processor_process(monkeypatch) -> AsyncMock:
     )
 
     return process
+
+
+@pytest.fixture
+def webhook_send(monkeypatch) -> AsyncMock:
+    """Mock ``WebhookSender.send`` of the sender shared by the consumer."""
+    send = AsyncMock()
+    monkeypatch.setattr(consumer_module.webhook_sender, "send", send)
+    return send
 
 
 @pytest.fixture

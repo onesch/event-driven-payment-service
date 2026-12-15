@@ -32,11 +32,13 @@ class PaymentRepository:
         idempotency_key: str,
         amount: Decimal,
         description: str | None,
+        webhook_url: str,
     ) -> Payment:
         payment = Payment(
             idempotency_key=idempotency_key,
             amount=amount,
             description=description,
+            webhook_url=webhook_url,
         )
         self.session.add(payment)
         await self.session.flush()

@@ -17,3 +17,12 @@ async def test_setup_topology_connects_before_declaring(monkeypatch):
 
     assert [name for name, *_ in calls.mock_calls] == ["connect", "declare"]
     declare_topology.assert_awaited_once_with(main_module.broker)
+
+
+async def test_close_webhook_sender_on_shutdown(monkeypatch):
+    close = AsyncMock()
+    monkeypatch.setattr(main_module.webhook_sender, "close", close)
+
+    await main_module.close_webhook_sender()
+
+    close.assert_awaited_once_with()

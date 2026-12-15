@@ -1,7 +1,13 @@
 from faststream import FastStream
 
-from src.payment_worker.consumers.payment_consumer import broker
+from src.logging_config import setup_logging
+from src.payment_worker.consumers.payment_consumer import (
+    broker,
+    webhook_sender,
+)
 from src.rabbitmq.topology import declare_topology
+
+setup_logging()
 
 app = FastStream(broker)
 
@@ -17,3 +23,9 @@ async def setup_topology() -> None:
     """
     await broker.connect()
     await declare_topology(broker)
+
+
+@app.after_shutdown
+async def close_webhook_sender() -> None:
+    """Close the HTTP connection pool once no message is being handled."""
+    await webhook_sender.close()

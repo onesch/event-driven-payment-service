@@ -104,6 +104,14 @@ docker compose exec postgres psql -U <user_name> -d <db_name>
 ```
 > ⚠️ Note: `docker compose down -v` removes volumes, including PostgreSQL data. Use this command only when you truly intend to delete the database data.
 
+#### 6. Webhooks and private addresses
+
+`webhook_url` comes from the client, so the worker only sends webhooks to public addresses (SSRF protection): the host is resolved before every attempt, and if any of its addresses is loopback, private, link-local (cloud metadata), CGNAT, multicast or reserved, the delivery fails without a retry and the message goes to the DLQ.
+
+For local testing, set `IS_WEBHOOK_ALLOW_PRIVATE_URLS=true` to allow URLs such as `http://payment-api:9000/health` or `http://127.0.0.1:9000/health`. Docker Compose sets it to `true` by default; keep it `false` in production.
+
+> ⚠️ Note: The address is checked before the request, and httpx resolves the host again when it connects, so a DNS server that changes its answer in between (DNS rebinding) can still slip through. In production, route webhooks through an egress proxy (e.g. Smokescreen) or restrict the worker's outbound traffic at the network level.
+
 ## Testing
 
 1. Create a payment
