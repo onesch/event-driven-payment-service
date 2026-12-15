@@ -58,7 +58,7 @@ services:
   outbox-publisher:
     build: .
     restart: unless-stopped
-    command: uv run python -m src.outbox_service.services.publisher
+    command: uv run python -m src.outbox_service.main
     volumes:
       - .:/app
     environment:
