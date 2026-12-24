@@ -1,13 +1,169 @@
+![Coverage](https://img.shields.io/badge/Coverage-98%25-brightgreen)
+![python](https://img.shields.io/badge/Python-v3.12.0-blue)
+
+## Guide
+
+#### 1. PostgreSQL
+
+1.1 Connect to PostgreSQL as an administrator:
 ```sql
 psql -U postgres
+```
 
-CREATE DATABASE <db_name>;
+1.2 Create a database user and database:
+```sql
+-- Create a database user with a password
+CREATE USER <user_name> WITH PASSWORD '<password>';
 
+-- Create a database owned by the new user
+CREATE DATABASE <db_name> OWNER <user_name>;
+
+-- Connect to the newly created database
 \c <db_name>;
 
+-- Grant privileges on the public schema, existing tables and sequences
 GRANT ALL PRIVILEGES ON SCHEMA public TO <user_name>;
 GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO <user_name>;
-ALTER DATABASE <db_name> OWNER TO <user_name>;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO <user_name>;
+```
 
+1.3 Connect to the database using the newly created user:
+```sql
 psql -U <user_name> -d <db_name>
+```
+
+#### 2. Configure environment variables
+
+2.1 Create a `.env` file and configure the required environment variables from `.env.example`.
+
+#### 3. Alembic
+
+3.1 Apply all pending migrations:
+```bash
+uv run alembic upgrade head
+```
+> Note: Use `alembic revision --autogenerate` to create migrations if needed.
+
+3.2 Check migrations:
+```bash
+uv run alembic check
+```
+
+3.3 Create an API client and get its key:
+```bash
+uv run python -m src.client_service.manage_clients create shop-a
+# >>> API key for 'shop-a' (shown only once): ****
+
+# in Docker
+docker compose exec payment-api uv run python -m src.client_service.manage_clients create shop-a
+```
+The key is shown only once: the database stores just its SHA-256 hash. Other commands:
+
+| Command | Effect |
+|---|---|
+| `rotate-key <name>` | issue a new key, the old one stops working immediately |
+| `deactivate <name>` | reject the client's key, keep its payments |
+| `activate <name>` | accept the client's key again |
+
+All `/api/v1` endpoints require the key in the `X-API-Key` header and respond with `401` otherwise. A client can access only its own payments (another client's payment is `404`), and `Idempotency-Key` is unique per client. `/health` is public: it exposes no data and is used by health probes and for local webhook testing.
+
+> ⚠️ Note: The key is sent as is, so in production expose the API only over HTTPS, The key protects only TLS.
+
+#### 4. RabbitMQ
+
+4.1 Access RabbitMQ Management UI:
+
+http://localhost:15672/
+
+> Note: Log in using the credentials configured in `.env`.
+
+4.2 Open the _**Queues and Streams**_ tab to inspect queues, messages, consumers and message processing status.
+
+4.3 Topology changes and `PRECONDITION_FAILED`
+
+The RabbitMQ topology is declared on startup by both `outbox-publisher` and `payment-worker` (`src/rabbitmq/topology.py`). RabbitMQ does not allow changing the arguments of an existing queue. If a queue already exists with different arguments, the declaration fails and the service keeps restarting with an error like:
+
+```
+PRECONDITION_FAILED - inequivalent arg 'x-dead-letter-exchange' for queue 'payments.new'
+```
+
+This happens when:
+- `payments.new` was created by an older version without the DLX arguments;
+- the `RetryPolicy` in `src/rabbitmq/routes.py` is changed (the `x-message-ttl` of the `payments.new.retry.N` queues changes).
+
+To fix it, delete the outdated queues and restart the services so they declare the topology again:
+```bash
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new.retry.1
+docker compose exec rabbitmq rabbitmqctl delete_queue payments.new.retry.2
+docker compose restart outbox-publisher payment-worker
+```
+> ⚠️ Note: Deleting a queue also deletes the messages in it. Make sure the queue is empty first (`rabbitmqctl list_queues name messages`). Unpublished events stay safe in the Outbox table, but events that are already in the queue are lost.
+
+#### 5. Docker Compose
+
+5.1 Build images and start all services:
+```bash
+docker compose up --build -d
+```
+
+5.2 Running migrations inside Docker:
+```bash
+docker compose exec payment-api uv run alembic upgrade head
+```
+
+> Useful Docker commands:
+```bash
+docker compose up -d            # Starting already-built services
+docker compose down             # Stopping services without deleting data
+docker compose ps               # Viewing running containers
+docker compose logs -f          # Viewing logs for all services
+
+# Connecting to PostgreSQL inside Docker
+docker compose exec postgres psql -U <user_name> -d <db_name>
+```
+> ⚠️ Note: `docker compose down -v` removes volumes, including PostgreSQL data. Use this command only when you truly intend to delete the database data.
+
+#### 6. Webhooks and private addresses
+
+`webhook_url` comes from the client, so the worker only sends webhooks to public addresses (SSRF protection): the host is resolved before every attempt, and if any of its addresses is loopback, private, link-local (cloud metadata), CGNAT, multicast or reserved, the delivery fails without a retry and the message goes to the DLQ.
+
+For local testing, set `IS_WEBHOOK_ALLOW_PRIVATE_URLS=true` to allow URLs such as `http://payment-api:9000/health` or `http://127.0.0.1:9000/health`. Docker Compose sets it to `true` by default; keep it `false` in production.
+
+> ⚠️ Note: The address is checked before the request, and httpx resolves the host again when it connects, so a DNS server that changes its answer in between (DNS rebinding) can still slip through. In production, route webhooks through an egress proxy (e.g. Smokescreen) or restrict the worker's outbound traffic at the network level.
+
+## Testing
+
+1. Create a payment
+
+```bash
+curl -X POST http://localhost:9000/api/v1/payments/ \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <API_KEY>" \
+  -H "Idempotency-Key: ik-123-abc" \
+  -d '{
+    "amount": "1.00",
+    "description": "text"
+  }'
+```
+
+2. Check docker logs
+
+```bash
+docker compose logs -f
+```
+
+3. RabbitMQ Monitoring
+
+```bash
+http://127.0.0.1:15672/
+```
+> Note: Log in using the credentials configured in `.env`.
+
+4. Run tests
+
+```
+uv run pytest
+
+uv run pytest --cov --cov-report=term-missing --cov-config=.coveragerc
 ```
