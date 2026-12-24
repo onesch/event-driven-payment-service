@@ -12,10 +12,12 @@ from src.payment_service.schemas.payment import PaymentCreate
 async def test_get_payment_success(payment_service, payment):
     payment_service.repository.get_by_id.return_value = payment
 
-    result = await payment_service.get(payment.id)
+    result = await payment_service.get(payment.id, payment.client_id)
 
     assert result is payment
-    payment_service.repository.get_by_id.assert_awaited_once_with(payment.id)
+    payment_service.repository.get_by_id.assert_awaited_once_with(
+        payment_id=payment.id, client_id=payment.client_id,
+    )
 
 
 
@@ -24,11 +26,11 @@ async def test_get_payment_not_found(payment_service):
     payment_service.repository.get_by_id.return_value = None
 
     with pytest.raises(NotFoundException) as exc:
-        await payment_service.get(999)
+        await payment_service.get(999, 7)
 
     assert exc.value.status_code == 404
     assert exc.value.detail == "Payment not found"
-    payment_service.repository.get_by_id.assert_awaited_once_with(999)
+    payment_service.repository.get_by_id.assert_awaited_once_with(payment_id=999, client_id=7)
 
 
 # Test cases for PaymentService.create() method
@@ -39,15 +41,18 @@ async def test_create_payment_success(payment_service, payment, payment_create):
     payment_service.repository.get_by_idempotency_key.return_value = None
     payment_service.repository.create.return_value = payment
 
-    result = await payment_service.create(payment_create, payment.idempotency_key)
+    result = await payment_service.create(
+        payment_create, payment.idempotency_key, payment.client_id,
+    )
 
     assert result.id == payment.id
     assert result.status == PaymentStatus.PENDING
 
     payment_service.repository.get_by_idempotency_key.assert_awaited_once_with(
-        payment.idempotency_key,
+        client_id=payment.client_id, idempotency_key=payment.idempotency_key,
     )
     payment_service.repository.create.assert_awaited_once_with(
+        client_id=payment.client_id,
         idempotency_key=payment.idempotency_key,
         amount=payment_create.amount,
         description=payment_create.description,
@@ -64,7 +69,9 @@ async def test_create_payment_creates_outbox_event(
     payment_service.repository.get_by_idempotency_key.return_value = None
     payment_service.repository.create.return_value = payment
 
-    await payment_service.create(payment_create, payment.idempotency_key)
+    await payment_service.create(
+        payment_create, payment.idempotency_key, payment.client_id,
+    )
 
     payment_service.outbox_repository.create.assert_awaited_once_with(
         event_type="payment.created",
@@ -81,7 +88,9 @@ async def test_create_payment_repeated_request_same_data(
     """Same idempotency key + same payload -> return the existing payment."""
     payment_service.repository.get_by_idempotency_key.return_value = payment
 
-    result = await payment_service.create(payment_create, payment.idempotency_key)
+    result = await payment_service.create(
+        payment_create, payment.idempotency_key, payment.client_id,
+    )
 
     assert result is payment
     payment_service.repository.create.assert_not_awaited()
@@ -102,7 +111,9 @@ async def test_create_payment_repeated_request_equal_amount_different_scale(
         description=payment.description,
         webhook_url=payment.webhook_url,
     )
-    result = await payment_service.create(payment_create, payment.idempotency_key)
+    result = await payment_service.create(
+        payment_create, payment.idempotency_key, payment.client_id,
+    )
 
     assert result is payment
     payment_service.repository.create.assert_not_awaited()
@@ -166,7 +177,9 @@ async def test_create_payment_conflict_on_different_data(
     payment_create = PaymentCreate(**payment_data)
 
     with pytest.raises(ConflictException) as exc:
-        await payment_service.create(payment_create, payment.idempotency_key)
+        await payment_service.create(
+        payment_create, payment.idempotency_key, payment.client_id,
+    )
 
     assert exc.value.status_code == 409
     assert exc.value.detail == (
@@ -187,6 +200,6 @@ async def test_create_payment_repository_error_propagates(
     payment_service.repository.create.side_effect = RuntimeError("database unavailable")
 
     with pytest.raises(RuntimeError, match="database unavailable"):
-        await payment_service.create(payment_create, "idem-key-invalid")
+        await payment_service.create(payment_create, "idem-key-invalid", 7)
 
     payment_service.outbox_repository.create.assert_not_awaited()

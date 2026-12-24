@@ -1,6 +1,18 @@
 from fastapi import HTTPException, status
 
 
+class UnauthorizedException(HTTPException):
+    """
+    Exception raised when authentication fails (HTTP 401).
+    """
+    def __init__(self, detail: str):
+        super().__init__(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=detail,
+            headers={"WWW-Authenticate": "APIKey"},
+        )
+
+
 class ConflictException(HTTPException):
     """
     Exception raised when a conflict occurs (HTTP 409).

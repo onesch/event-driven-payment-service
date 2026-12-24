@@ -2,10 +2,11 @@ from datetime import datetime
 from decimal import Decimal
 from enum import Enum
 
-from sqlalchemy import DateTime, Enum as SQLAlchemyEnum, Numeric, String, UniqueConstraint, func
+from sqlalchemy import DateTime, Enum as SQLAlchemyEnum, ForeignKey, Numeric, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from src.database.models.base import Base
+from src.client_service.models.client import Client
 
 
 class PaymentStatus(str, Enum):
@@ -29,12 +30,14 @@ class Payment(Base):
 
     __table_args__ = (
         UniqueConstraint(
+            "client_id",
             "idempotency_key",
-            name="uq_payments_idempotency_key",
+            name="uq_payments_client_id_idempotency_key",
         ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey(Client.id, name="fk_payments_client_id"), nullable=False)
     idempotency_key: Mapped[str] = mapped_column(String(100), nullable=False)
 
     amount: Mapped[Decimal] = mapped_column(Numeric(precision=12, scale=2), nullable=False)

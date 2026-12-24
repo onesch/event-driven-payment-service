@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from src.exceptions import ConflictException, NotFoundException
 from src.payment_service.models.payment import PaymentStatus
 from src.payment_service.schemas.payment import PaymentCreate
+from tests.api.conftest import CLIENT_ID
 
 
 # Common constants used in e2e tests
@@ -76,7 +77,7 @@ async def test_get_payment(
         "processed_at": None,
     }
 
-    api_payment_service.get.assert_awaited_once_with(1)
+    api_payment_service.get.assert_awaited_once_with(1, CLIENT_ID)
 
 
 @pytest.mark.asyncio
@@ -93,7 +94,7 @@ async def test_get_payment_not_found(
     assert response.status_code == http_status.HTTP_404_NOT_FOUND
     assert response.json() == {"detail": "Payment not found"}
 
-    api_payment_service.get.assert_awaited_once_with(999)
+    api_payment_service.get.assert_awaited_once_with(999, CLIENT_ID)
 
 
 @pytest.mark.asyncio
@@ -143,6 +144,7 @@ async def test_create_payment_accepted(
     assert args[0].description == "Test payment"
     assert str(args[0].webhook_url) == WEBHOOK_URL
     assert args[1] == "idem-key-123"
+    assert args[2] == CLIENT_ID
 
 
 @pytest.mark.asyncio
