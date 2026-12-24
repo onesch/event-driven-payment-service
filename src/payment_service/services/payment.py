@@ -13,9 +13,12 @@ class PaymentService:
         self.outbox_repository = OutboxRepository(session)
 
     async def get(
-        self, payment_id: int,
+        self, payment_id: int, client_id: int,
     ) -> Payment:
-        payment = await self.repository.get_by_id(payment_id)
+        """Another client's payment is reported as not found, like a missing one."""
+        payment = await self.repository.get_by_id(
+            payment_id=payment_id, client_id=client_id,
+        )
 
         if payment is None:
             raise NotFoundException(detail="Payment not found")
@@ -26,8 +29,11 @@ class PaymentService:
         self,
         payment: PaymentCreate,
         idempotency_key: str,
+        client_id: int,
     ) -> Payment:
-        existing_payment = await self.repository.get_by_idempotency_key(idempotency_key)
+        existing_payment = await self.repository.get_by_idempotency_key(
+            client_id=client_id, idempotency_key=idempotency_key,
+        )
 
         if existing_payment is not None:
             if (
@@ -43,6 +49,7 @@ class PaymentService:
             return existing_payment
 
         new_payment = await self.repository.create(
+            client_id=client_id,
             idempotency_key=idempotency_key,
             amount=payment.amount,
             description=payment.description,

@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 from alembic import context
 
 from src.database.models.base import Base
+from src.client_service.models.client import Client
 from src.payment_service.models.payment import Payment
 from src.outbox_service.models.outbox import Outbox
 from src.settings import DATABASE_URL

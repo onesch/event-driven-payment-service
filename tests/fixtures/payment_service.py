@@ -17,6 +17,7 @@ def payment_data() -> dict:
     """Payment payload used across the test suite."""
     return {
         "id": 1,
+        "client_id": 7,
         "idempotency_key": "idem-key-123",
         "amount": Decimal("100.00"),
         "description": "Test payment",

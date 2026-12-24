@@ -49,6 +49,26 @@ uv run alembic upgrade head
 uv run alembic check
 ```
 
+3.3 Create an API client and get its key:
+```bash
+uv run python -m src.client_service.manage_clients create shop-a
+# >>> API key for 'shop-a' (shown only once): ****
+
+# in Docker
+docker compose exec payment-api uv run python -m src.client_service.manage_clients create shop-a
+```
+The key is shown only once: the database stores just its SHA-256 hash. Other commands:
+
+| Command | Effect |
+|---|---|
+| `rotate-key <name>` | issue a new key, the old one stops working immediately |
+| `deactivate <name>` | reject the client's key, keep its payments |
+| `activate <name>` | accept the client's key again |
+
+All `/api/v1` endpoints require the key in the `X-API-Key` header and respond with `401` otherwise. A client can access only its own payments (another client's payment is `404`), and `Idempotency-Key` is unique per client. `/health` is public: it exposes no data and is used by health probes and for local webhook testing.
+
+> ⚠️ Note: The key is sent as is, so in production expose the API only over HTTPS, The key protects only TLS.
+
 #### 4. RabbitMQ
 
 4.1 Access RabbitMQ Management UI:
@@ -119,6 +139,7 @@ For local testing, set `IS_WEBHOOK_ALLOW_PRIVATE_URLS=true` to allow URLs such a
 ```bash
 curl -X POST http://localhost:9000/api/v1/payments/ \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: <API_KEY>" \
   -H "Idempotency-Key: ik-123-abc" \
   -d '{
     "amount": "1.00",
