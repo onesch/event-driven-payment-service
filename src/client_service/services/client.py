@@ -6,6 +6,7 @@ from src.client_service.models.client import Client
 from src.client_service.repositories.client import ClientRepository
 from src.client_service.security import (
     encrypt_webhook_secret,
+    decrypt_webhook_secret,
     generate_api_key,
     generate_webhook_secret,
     hash_api_key,
@@ -55,6 +56,15 @@ class ClientService:
         api_key = generate_api_key()
         client.api_key_hash = hash_api_key(api_key)
         return api_key
+
+    async def get_webhook_secret(self, client_id: int) -> str:
+        """Return the decrypted secret that signs the client's webhooks."""
+        client = await self.repository.get_by_id(client_id)
+
+        if client is None:
+            raise NotFoundException(detail=f"Client {client_id} not found")
+
+        return decrypt_webhook_secret(client.webhook_secret_encrypted)
 
     async def rotate_webhook_secret(self, name: str) -> str:
         """

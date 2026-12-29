@@ -65,6 +65,14 @@ async def test_get_active_by_api_key_hash(client_repository, stored_client):
     assert "clients.is_active IS true" in compiled
 
 
+async def test_get_by_id(client_repository, stored_client):
+    client_repository.session.get.return_value = stored_client
+
+    assert await client_repository.get_by_id(7) is stored_client
+
+    client_repository.session.get.assert_awaited_once_with(Client, 7)
+
+
 async def test_create_client_row(client_repository):
     client_repository.session.add = MagicMock()
 
@@ -145,6 +153,22 @@ async def test_rotate_webhook_secret_keeps_the_api_key(client_service, stored_cl
 
     assert decrypt_webhook_secret(stored_client.webhook_secret_encrypted) == secret
     assert stored_client.api_key_hash == hash_api_key("old-key")
+
+
+async def test_get_webhook_secret_returns_the_original(client_service, stored_client):
+    stored_client.webhook_secret_encrypted = encrypt_webhook_secret("whsec_original")
+    client_service.repository.get_by_id.return_value = stored_client
+
+    assert await client_service.get_webhook_secret(7) == "whsec_original"
+
+    client_service.repository.get_by_id.assert_awaited_once_with(7)
+
+
+async def test_get_webhook_secret_unknown_client(client_service):
+    client_service.repository.get_by_id.return_value = None
+
+    with pytest.raises(NotFoundException):
+        await client_service.get_webhook_secret(404)
 
 
 async def test_deactivate(client_service, stored_client):
