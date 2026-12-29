@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from src.database.database import async_session_maker, engine
 from src.client_service.services.client import ClientService
 
-COMMANDS = ("create", "rotate-key", "deactivate", "activate")
+COMMANDS = ("create", "rotate-key", "rotate-webhook-secret", "deactivate", "activate")
 
 
 async def run(command: str, name: str) -> str:
@@ -24,11 +24,18 @@ async def run(command: str, name: str) -> str:
 
         match command:
             case "create":
-                api_key = await service.create(name)
-                message = f"API key for '{name}' (shown only once): {api_key}"
+                credentials = await service.create(name)
+                message = (
+                    f"Client '{name}' created. Shown only once:\n"
+                    f"API key: {credentials.api_key}\n"
+                    f"Webhook secret: {credentials.webhook_secret}"
+                )
             case "rotate-key":
                 api_key = await service.rotate_key(name)
                 message = f"New API key for '{name}' (shown only once): {api_key}"
+            case "rotate-webhook-secret":
+                secret = await service.rotate_webhook_secret(name)
+                message = f"New webhook secret for '{name}' (shown only once): {secret}"
             case "deactivate":
                 await service.deactivate(name)
                 message = f"Client '{name}' deactivated"

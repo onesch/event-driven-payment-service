@@ -1,6 +1,7 @@
 import logging
-
+from datetime import datetime, timezone
 import httpx
+from standardwebhooks import Webhook
 
 from src.webhook_service.exceptions import WebhookDeliveryError
 from src.webhook_service.schemas.webhook import WebhookEvent
@@ -14,6 +15,22 @@ USER_AGENT = "payment-service-webhooks/1.0"
 
 # 4xx responses that may succeed later; any other 4xx is final.
 RETRYABLE_CLIENT_ERRORS = frozenset({408, 425, 429})
+
+
+def build_headers(event_id: str, body: bytes, secret: str) -> dict[str, str]:
+    """
+    Headers of a signed webhook (https://www.standardwebhooks.com).
+
+    The timestamp is the time of this attempt, not of the event: receivers
+    reject old timestamps, so a late retry must carry a fresh one.
+    """
+    timestamp = datetime.now(timezone.utc)
+    return {
+        "Content-Type": "application/json",
+        "webhook-id": event_id,
+        "webhook-timestamp": str(int(timestamp.timestamp())),
+        "webhook-signature": Webhook(secret).sign(event_id, timestamp, body),
+    }
 
 
 class WebhookSender:
@@ -42,25 +59,22 @@ class WebhookSender:
             headers={"User-Agent": USER_AGENT},
         )
 
-    async def send(self, url: str, event: WebhookEvent) -> None:
+    async def send(self, url: str, event: WebhookEvent, secret: str) -> None:
         """
-        POST the event to ``url`` as JSON.
+        POST the event to ``url`` as JSON, signed with the client's ``secret``.
 
         Returns on any 2xx response, otherwise raises ``WebhookDeliveryError``.
         """
         await self._guard.check(url)
 
+        # Serialized once: the signature covers exactly the bytes that are sent.
+        body = event.model_dump_json().encode()
+
         try:
             response = await self._client.post(
-                url,
-                content=event.model_dump_json(),
-                # Id and type are duplicated in headers so the receiver can
-                # dedupe and route without parsing the body.
-                headers={
-                    "Content-Type": "application/json",
-                    "X-Webhook-Id": event.id,
-                    "X-Webhook-Event": event.type,
-                },
+                url=url,
+                content=body,
+                headers=build_headers(event.id, body, secret),
             )
         except httpx.TransportError as exc:
             # Connection refused, DNS failure, timeout, broken connection.

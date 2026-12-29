@@ -2,7 +2,7 @@ import pytest
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from decimal import Decimal
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, create_autospec
 from faststream.rabbit import RabbitBroker, TestRabbitBroker
 from faststream.rabbit.message import RabbitMessage
 
@@ -34,6 +34,7 @@ def make_payment(
 
     return Payment(
         id=payment_id,
+        client_id=7,
         idempotency_key="test-idempotency-key",
         amount=Decimal("100.00"),
         description="Test payment",
@@ -136,10 +137,23 @@ def processor_process(monkeypatch, processed_payment) -> AsyncMock:
 
 @pytest.fixture
 def webhook_send(monkeypatch) -> AsyncMock:
-    """Mock ``WebhookSender.send`` of the sender shared by the consumer."""
-    send = AsyncMock()
+    """
+    Mock ``WebhookSender.send`` of the sender shared by the consumer.
+
+    Autospec keeps the real signature: a call with a missing or unknown
+    argument fails here just as it would in production.
+    """
+    send = create_autospec(consumer_module.webhook_sender.send)
     monkeypatch.setattr(consumer_module.webhook_sender, "send", send)
     return send
+
+
+@pytest.fixture
+def webhook_secret(monkeypatch) -> AsyncMock:
+    """Mock ``get_webhook_secret`` so the consumer does not read the database."""
+    get_secret = AsyncMock(return_value="whsec_test")
+    monkeypatch.setattr(consumer_module, "get_webhook_secret", get_secret)
+    return get_secret
 
 
 @pytest.fixture

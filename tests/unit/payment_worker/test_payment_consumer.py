@@ -1,4 +1,5 @@
 import logging
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from faststream import AckPolicy
@@ -10,6 +11,7 @@ from src.rabbitmq.topology import build_exchange, build_queue
 from src.payment_worker.consumers import payment_consumer as consumer_module
 from src.payment_worker.consumers.payment_consumer import (
     PAYMENT_ROUTE,
+    get_webhook_secret,
     handle_payment,
     is_retryable,
 )
@@ -190,13 +192,48 @@ async def test_handle_payment_sends_webhook_with_result(
     processor_process,
     processed_payment,
     webhook_send,
+    webhook_secret,
 ):
+    """The webhook is signed with the secret of the client that owns the payment."""
     await handle_payment(payment_event, raw_payment_message)
 
+    webhook_secret.assert_awaited_once_with(processed_payment.client_id)
     webhook_send.assert_awaited_once_with(
         url=processed_payment.webhook_url,
         event=build_payment_event(processed_payment),
+        secret=webhook_secret.return_value,
     )
+
+
+async def test_handle_payment_without_secret_sends_nothing(
+    payment_event,
+    raw_payment_message,
+    processor_process,
+    retry_publisher,
+    webhook_send,
+    webhook_secret,
+):
+    """An unsigned webhook must never be sent; the event is retried instead."""
+    webhook_secret.side_effect = ConnectionError("db down")
+
+    await handle_payment(payment_event, raw_payment_message)
+
+    webhook_send.assert_not_awaited()
+    retry_publisher.assert_awaited_once()
+
+
+async def test_get_webhook_secret_reads_it_from_the_client_service(monkeypatch):
+    session_maker = MagicMock()
+    service_class = MagicMock()
+    service_class.return_value.get_webhook_secret = AsyncMock(return_value="whsec_db")
+    monkeypatch.setattr(consumer_module, "async_session_maker", session_maker)
+    monkeypatch.setattr(consumer_module, "ClientService", service_class)
+
+    assert await get_webhook_secret(7) == "whsec_db"
+
+    session = session_maker.return_value.__aenter__.return_value
+    service_class.assert_called_once_with(session)
+    service_class.return_value.get_webhook_secret.assert_awaited_once_with(7)
 
 
 async def test_handle_payment_sends_webhook_after_processing(

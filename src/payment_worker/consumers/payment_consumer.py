@@ -20,6 +20,8 @@ from src.rabbitmq.topology import build_exchange, build_queue
 from src.webhook_service.exceptions import WebhookDeliveryError
 from src.webhook_service.services.destination_guard import DestinationGuard
 from src.webhook_service.services.webhook_sender import WebhookSender
+from src.client_service.services.client import ClientService
+from src.database.database import async_session_maker
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,12 @@ def is_retryable(exc: Exception) -> bool:
     if isinstance(exc, WebhookDeliveryError):
         return exc.retryable
     return True
+
+
+async def get_webhook_secret(client_id: int) -> str:
+    """Load the secret on every attempt, so a rotated one applies to retries too."""
+    async with async_session_maker() as session:
+        return await ClientService(session).get_webhook_secret(client_id)
 
 
 @broker.subscriber(
@@ -77,9 +85,11 @@ async def handle_payment(
         payment = await PaymentProcessor.process(
             payment_id=payment_id,
         )
+        secret = await get_webhook_secret(payment.client_id)
         await webhook_sender.send(
             url=payment.webhook_url,
             event=build_payment_event(payment),
+            secret=secret,
         )
 
     # Errors that end in the DLQ are re-raised and FastStream logs them with

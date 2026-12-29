@@ -36,6 +36,12 @@ psql -U <user_name> -d <db_name>
 
 2.1 Create a `.env` file and configure the required environment variables from `.env.example`.
 
+2.2 Generate `WEBHOOK_SECRET_ENCRYPTION_KEY`, the key that encrypts clients' webhook secrets in the database:
+```bash
+uv run python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+> ⚠️ Note: Keep this key outside the database and back it up. If it is lost or changed, the stored secrets cannot be decrypted and every client needs a new one (`rotate-webhook-secret`).
+
 #### 3. Alembic
 
 3.1 Apply all pending migrations:
@@ -49,37 +55,42 @@ uv run alembic upgrade head
 uv run alembic check
 ```
 
-3.3 Create an API client and get its key:
+#### 4. API clients
+
+4.1 Create a client and get its API key and webhook secret:
 ```bash
 uv run python -m src.client_service.manage_clients create shop-a
-# >>> API key for 'shop-a' (shown only once): ****
+# >>> Client 'shop-a' created. Shown only once:
+# >>> API key: ****
+# >>> Webhook secret: whsec_****
 
 # in Docker
 docker compose exec payment-api uv run python -m src.client_service.manage_clients create shop-a
 ```
-The key is shown only once: the database stores just its SHA-256 hash. Other commands:
+Both values are shown only once, so save them right away:
+- **API key** authenticates the client's requests to `/api/v1`: send it in the `X-API-Key` header, over HTTPS in production. The database stores only its SHA-256 hash.
+- **Webhook secret** is issued to each client for webhook signing. The database stores it encrypted, not hashed, because signing needs the original value.
+
+4.2 Manage existing clients:
 
 | Command | Effect |
 |---|---|
 | `rotate-key <name>` | issue a new key, the old one stops working immediately |
+| `rotate-webhook-secret <name>` | issue a new webhook secret, the old one is no longer used |
 | `deactivate <name>` | reject the client's key, keep its payments |
 | `activate <name>` | accept the client's key again |
 
-All `/api/v1` endpoints require the key in the `X-API-Key` header and respond with `401` otherwise. A client can access only its own payments (another client's payment is `404`), and `Idempotency-Key` is unique per client. `/health` is public: it exposes no data and is used by health probes and for local webhook testing.
+#### 5. RabbitMQ
 
-> ⚠️ Note: The key is sent as is, so in production expose the API only over HTTPS, The key protects only TLS.
-
-#### 4. RabbitMQ
-
-4.1 Access RabbitMQ Management UI:
+5.1 Access RabbitMQ Management UI:
 
 http://localhost:15672/
 
 > Note: Log in using the credentials configured in `.env`.
 
-4.2 Open the _**Queues and Streams**_ tab to inspect queues, messages, consumers and message processing status.
+5.2 Open the _**Queues and Streams**_ tab to inspect queues, messages, consumers and message processing status.
 
-4.3 Topology changes and `PRECONDITION_FAILED`
+5.3 Topology changes and `PRECONDITION_FAILED`
 
 The RabbitMQ topology is declared on startup by both `outbox-publisher` and `payment-worker` (`src/rabbitmq/topology.py`). RabbitMQ does not allow changing the arguments of an existing queue. If a queue already exists with different arguments, the declaration fails and the service keeps restarting with an error like:
 
@@ -100,14 +111,14 @@ docker compose restart outbox-publisher payment-worker
 ```
 > ⚠️ Note: Deleting a queue also deletes the messages in it. Make sure the queue is empty first (`rabbitmqctl list_queues name messages`). Unpublished events stay safe in the Outbox table, but events that are already in the queue are lost.
 
-#### 5. Docker Compose
+#### 6. Docker Compose
 
-5.1 Build images and start all services:
+6.1 Build images and start all services:
 ```bash
 docker compose up --build -d
 ```
 
-5.2 Running migrations inside Docker:
+6.2 Running migrations inside Docker:
 ```bash
 docker compose exec payment-api uv run alembic upgrade head
 ```
@@ -124,7 +135,19 @@ docker compose exec postgres psql -U <user_name> -d <db_name>
 ```
 > ⚠️ Note: `docker compose down -v` removes volumes, including PostgreSQL data. Use this command only when you truly intend to delete the database data.
 
-#### 6. Webhooks and private addresses
+#### 7. Webhooks
+
+7.1 Signature
+
+Webhooks are signed with the client's webhook secret according to [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `webhook-timestamp` and `webhook-signature` headers). The receiver must verify the signature itself, using the raw request body:
+```python
+from standardwebhooks import Webhook
+
+event = Webhook("whsec_****").verify(raw_body, headers)  # raises WebhookVerificationError
+```
+The same event may be delivered more than once, so the receiver should skip a `webhook-id` it has already processed and still respond with `2xx`.
+
+7.2 Private addresses
 
 `webhook_url` comes from the client, so the worker only sends webhooks to public addresses (SSRF protection): the host is resolved before every attempt, and if any of its addresses is loopback, private, link-local (cloud metadata), CGNAT, multicast or reserved, the delivery fails without a retry and the message goes to the DLQ.
 
@@ -143,7 +166,8 @@ curl -X POST http://localhost:9000/api/v1/payments/ \
   -H "Idempotency-Key: ik-123-abc" \
   -d '{
     "amount": "1.00",
-    "description": "text"
+    "description": "text",
+    "webhook_url": "http://payment-api:9000/health"
   }'
 ```
 
