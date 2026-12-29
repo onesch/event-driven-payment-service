@@ -135,7 +135,19 @@ docker compose exec postgres psql -U <user_name> -d <db_name>
 ```
 > ⚠️ Note: `docker compose down -v` removes volumes, including PostgreSQL data. Use this command only when you truly intend to delete the database data.
 
-#### 7. Webhooks and private addresses
+#### 7. Webhooks
+
+7.1 Signature
+
+Webhooks are signed with the client's webhook secret according to [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`, `webhook-timestamp` and `webhook-signature` headers). The receiver must verify the signature itself, using the raw request body:
+```python
+from standardwebhooks import Webhook
+
+event = Webhook("whsec_****").verify(raw_body, headers)  # raises WebhookVerificationError
+```
+The same event may be delivered more than once, so the receiver should skip a `webhook-id` it has already processed and still respond with `2xx`.
+
+7.2 Private addresses
 
 `webhook_url` comes from the client, so the worker only sends webhooks to public addresses (SSRF protection): the host is resolved before every attempt, and if any of its addresses is loopback, private, link-local (cloud metadata), CGNAT, multicast or reserved, the delivery fails without a retry and the message goes to the DLQ.
 
@@ -154,7 +166,8 @@ curl -X POST http://localhost:9000/api/v1/payments/ \
   -H "Idempotency-Key: ik-123-abc" \
   -d '{
     "amount": "1.00",
-    "description": "text"
+    "description": "text",
+    "webhook_url": "http://payment-api:9000/health"
   }'
 ```
 
