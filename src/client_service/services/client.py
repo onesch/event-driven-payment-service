@@ -1,10 +1,23 @@
+from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.exceptions import ConflictException, NotFoundException
 from src.client_service.models.client import Client
 from src.client_service.repositories.client import ClientRepository
-from src.client_service.security import generate_api_key, hash_api_key
+from src.client_service.security import (
+    encrypt_webhook_secret,
+    generate_api_key,
+    generate_webhook_secret,
+    hash_api_key,
+)
 
+
+@dataclass(frozen=True)
+class ClientCredentials:
+    """What a new client receives; neither value is shown again later."""
+
+    api_key: str
+    webhook_secret: str
 
 class ClientService:
     """Issue API keys to clients and recognize clients by their key."""
@@ -18,22 +31,41 @@ class ClientService:
             hash_api_key(api_key)
         )
 
-    async def create(self, name: str) -> str:
-        """Create a client and return its key: it cannot be read again later."""
+    async def create(self, name: str) -> ClientCredentials:
+        """Create a client and return its API key and webhook secret."""
         if await self.repository.get_by_name(name) is not None:
             raise ConflictException(detail=f"Client '{name}' already exists")
 
         api_key = generate_api_key()
-        await self.repository.create(name=name, api_key_hash=hash_api_key(api_key))
-        return api_key
+        webhook_secret = generate_webhook_secret()
+        await self.repository.create(
+            name=name,
+            api_key_hash=hash_api_key(api_key),
+            webhook_secret_encrypted=encrypt_webhook_secret(webhook_secret),
+        )
+        return ClientCredentials(api_key=api_key, webhook_secret=webhook_secret)
 
     async def rotate_key(self, name: str) -> str:
-        """Replace the client's key; the previous one stops working at once."""
+        """
+        Replace the client's key;
+        the previous one stops working at once.
+        """
         client = await self._get(name)
 
         api_key = generate_api_key()
         client.api_key_hash = hash_api_key(api_key)
         return api_key
+
+    async def rotate_webhook_secret(self, name: str) -> str:
+        """
+        Replace the client's webhook secret;
+        the previous one is no longer used.
+        """
+        client = await self._get(name)
+
+        webhook_secret = generate_webhook_secret()
+        client.webhook_secret_encrypted = encrypt_webhook_secret(webhook_secret)
+        return webhook_secret
 
     async def deactivate(self, name: str) -> None:
         """Block the client's key without deleting the client."""

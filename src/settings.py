@@ -27,3 +27,6 @@ RABBITMQ_PREFETCH_COUNT = int(os.getenv("RABBITMQ_PREFETCH_COUNT") or 10)
 # Allow webhook_url to resolve to private addresses (localhost, Docker network).
 # Off by default (SSRF protection); turn on only for local development.
 IS_WEBHOOK_ALLOW_PRIVATE_URLS = os.getenv("IS_WEBHOOK_ALLOW_PRIVATE_URLS", "false").lower() == "true"
+
+# Fernet key that encrypts clients' webhook secrets in the database.
+WEBHOOK_SECRET_ENCRYPTION_KEY = os.getenv("WEBHOOK_SECRET_ENCRYPTION_KEY")

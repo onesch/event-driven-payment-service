@@ -27,8 +27,17 @@ class ClientRepository:
         )
         return result.scalar_one_or_none()
 
-    async def create(self, name: str, api_key_hash: str) -> Client:
-        client = Client(name=name, api_key_hash=api_key_hash)
+    async def create(
+        self,
+        name: str,
+        api_key_hash: str,
+        webhook_secret_encrypted: str,
+    ) -> Client:
+        client = Client(
+            name=name,
+            api_key_hash=api_key_hash,
+            webhook_secret_encrypted=webhook_secret_encrypted,
+        )
         self.session.add(client)
         await self.session.flush()
         await self.session.refresh(client)
